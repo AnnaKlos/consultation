@@ -1,6 +1,6 @@
-/* Анна Клос — main.js v2
-   Vanilla JS, без зависимостей. Один общий rAF-цикл для всех scroll-зависимых эффектов.
-   Контракт имён — см. SPEC.md («КОНТРАКТ» и «Поведение (JS)»). */
+/* Анна Клос — main.js v3
+   Vanilla JS, без зависимостей. Общий rAF-цикл для scroll-эффектов.
+   Ускоренный старт (0.3s), компактная навигация по 6 разделам, доступность и reduced-motion. */
 (() => {
   'use strict';
 
@@ -8,7 +8,6 @@
   const doc = document;
   const root = doc.documentElement;
 
-  /* ---------- helpers ---------- */
   const $ = (s, c) => (c || doc).querySelector(s);
   const $$ = (s, c) => Array.prototype.slice.call((c || doc).querySelectorAll(s));
   const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
@@ -29,7 +28,6 @@
   const hasIO = 'IntersectionObserver' in win;
   let reduced = mqReduce.matches;
 
-  /* Позиция в документе по цепочке offsetTop — не искажается transform/translate. */
   function docTop(el) {
     let y = 0;
     let n = el;
@@ -47,9 +45,8 @@
     const body = doc.body;
     if (!body) return;
 
-    /* ============ общий цикл ============ */
     let ticking = false;
-    let dirty = true; // нужен пересчёт размеров
+    let dirty = true;
     const requestTick = () => {
       if (ticking) return;
       ticking = true;
@@ -60,11 +57,10 @@
       requestTick();
     };
 
-    /* ============ Loader ============ */
+    /* ============ Loader (0.3s) ============ */
     let loaded = false;
     let loadedAt = 0;
-    // --boot из CSS (сколько держится заставка после is-loaded), в мс
-    const bootMs = (parseFloat(getComputedStyle(root).getPropertyValue('--boot')) || 1.5) * 1000;
+    const bootMs = (parseFloat(getComputedStyle(root).getPropertyValue('--boot')) || 0.3) * 1000;
     const markLoaded = () => {
       if (loaded) return;
       loaded = true;
@@ -76,14 +72,12 @@
     else if (doc.readyState === 'complete') raf(markLoaded);
     else {
       win.addEventListener('load', markLoaded, { once: true });
-      setTimeout(markLoaded, 1800);
+      setTimeout(markLoaded, 700);
     }
 
-    /* ============ разбиение текста на слова ============ */
-    // Разделитель — пробельные символы, КРОМЕ неразрывных (U+00A0, U+202F, U+2007).
-    // Эмодзи (в т.ч. с VS16 / ZWJ) не являются пробелами и остаются внутри слова целиком.
-    const WS_SPLIT = /([^\S   ]+)/;
-    const WS_ONLY = /^[^\S   ]+$/;
+    /* ============ [data-split] — пословный вход заголовков ============ */
+    const WS_SPLIT = /([^\S\u00A0\u202F\u2007]+)/;
+    const WS_ONLY = /^[^\S\u00A0\u202F\u2007]+$/;
     const HEADING = /^H[1-6]$/;
     const splitDone = new WeakSet();
 
@@ -101,9 +95,9 @@
     function splitWords(el, makeWord) {
       if (splitDone.has(el)) return [];
       splitDone.add(el);
-      const label = el.textContent.replace(/[^\S ]+/g, ' ').trim();
+      const label = el.textContent.replace(/[^\S\u00A0]+/g, ' ').trim();
       if (!label) return [];
-      const walker = doc.createTreeWalker(el, 4 /* NodeFilter.SHOW_TEXT */);
+      const walker = doc.createTreeWalker(el, 4);
       const nodes = [];
       while (walker.nextNode()) nodes.push(walker.currentNode);
       const words = [];
@@ -121,10 +115,7 @@
         });
         node.parentNode.replaceChild(frag, node);
       });
-      // Доступность: слова скрыты от AT, исходный текст — на контейнере.
       el.setAttribute('aria-label', label);
-      // aria-label на <p>/<span> (generic) читалками часто игнорируется —
-      // для не-заголовков дублируем текст визуально скрытым узлом.
       if (!HEADING.test(el.tagName) && !el.hasAttribute('role')) {
         el.removeAttribute('aria-label');
         el.insertBefore(srOnly(label), el.firstChild);
@@ -132,7 +123,6 @@
       return words;
     }
 
-    // [data-split] → span.word > span.word__inner, --i = индекс слова
     $$('[data-split]').forEach((el) => {
       splitWords(el, (text, i) => {
         const w = doc.createElement('span');
@@ -147,31 +137,6 @@
       });
     });
 
-    // [data-fill] → span.fill-word
-    const fills = $$('[data-fill]')
-      .map((el) => ({
-        el,
-        words: splitWords(el, (text, i) => {
-          const w = doc.createElement('span');
-          w.className = 'fill-word';
-          w.setAttribute('aria-hidden', 'true');
-          w.style.setProperty('--i', i);
-          w.textContent = text;
-          return w;
-        }),
-        top: 0,
-        h: 0,
-        on: false,
-        lit: 0,
-      }))
-      .filter((f) => f.words.length);
-
-    const lightAllFills = () =>
-      fills.forEach((f) => {
-        f.words.forEach((w) => w.classList.add('is-lit'));
-        f.lit = f.words.length;
-      });
-
     /* ============ [data-reveal] / [data-split] → .is-in ============ */
     $$('[data-reveal]').forEach((el) => {
       const p = el.parentElement;
@@ -181,7 +146,7 @@
       for (let k = 0; k < kids.length && kids[k] !== el; k++) {
         if (kids[k].hasAttribute('data-reveal')) i++;
       }
-      el.style.setProperty('--i', i);
+      el.style.setProperty('--i', Math.min(i, 6));
     });
 
     const inEls = $$('[data-reveal],[data-split]');
@@ -192,10 +157,7 @@
       revealIO = new IntersectionObserver(
         (entries) => {
           entries.forEach((en) => {
-            // вошёл во вьюпорт ИЛИ уже проскроллен выше (например, при загрузке с якоря)
             if (en.isIntersecting || en.boundingClientRect.bottom <= 0) {
-              // Заголовок hero, до которого долистали уже после заставки (мобильный: фото над текстом),
-              // появляется сразу — без задержки «на заставку».
               if (loaded && now() - loadedAt > bootMs && en.target.classList.contains('hero__title')) {
                 en.target.classList.add('is-late');
               }
@@ -204,7 +166,7 @@
             }
           });
         },
-        { rootMargin: '0px 0px -10% 0px' }
+        { rootMargin: '0px 0px -6% 0px' }
       );
       inEls.forEach((e) => revealIO.observe(e));
     }
@@ -221,7 +183,7 @@
     const fmt = (v, dec) =>
       v.toLocaleString('ru-RU', { minimumFractionDigits: dec, maximumFractionDigits: dec });
     const easeOutExpo = (t) => (t >= 1 ? 1 : 1 - Math.pow(2, -10 * t));
-    const COUNT_MS = 1400;
+    const COUNT_MS = 950;
     let countIO = null;
     const finishCounts = () =>
       counts.forEach((c) => {
@@ -252,11 +214,10 @@
             requestTick();
           });
         },
-        { rootMargin: '0px 0px -10% 0px' }
+        { rootMargin: '0px 0px -6% 0px' }
       );
       counts.forEach((c) => countIO.observe(c.el));
     }
-    // без IO / reduced-motion — в HTML уже финальный текст, ничего не трогаем
 
     /* ============ элементы ============ */
     const progress = doc.getElementById('progress');
@@ -270,16 +231,10 @@
       el,
       name: el.getAttribute('data-chapter') || '',
       num: String(i + 1).padStart(2, '0'),
-      theme: el.classList.contains('ch--light') ? 'light' : 'dark', // ch--dark и #contact → dark
+      theme: el.classList.contains('ch--light') ? 'light' : 'dark',
       link: railLinks.filter((a) => el.id && a.getAttribute('data-chapter-link') === el.id)[0] || null,
       top: 0,
     }));
-
-    const cards = $$('.stack__card').map((el) => ({ el, nat: 0, T: 0, limit: 0, s: -1 }));
-    const dots = $$('.stack__dots a');
-    const dotFor = cards.map(
-      (c, i) => dots.filter((a) => c.el.id && a.getAttribute('href') === '#' + c.el.id)[0] || dots[i] || null
-    );
 
     const parallax = $$('[data-parallax]')
       .map((el) => ({ el, k: parseFloat(el.getAttribute('data-parallax')) || 0, c: 0, on: false, v: null }))
@@ -298,56 +253,16 @@
     let vh = win.innerHeight;
     let maxScroll = 1;
     let navH = 0;
-    let stackOn = false;
     let parallaxOn = false;
     let burgerVisible = false;
 
     function measure() {
-      // --- ЧТЕНИЯ ---
       vh = win.innerHeight || root.clientHeight;
       const desk = mqDesk.matches;
       navH = nav ? nav.offsetHeight : 0;
 
-      // Stack: естественные позиции карточек (без sticky-смещения)
-      let wantStack = false;
-      if (cards.length) {
-        const cs0 = getComputedStyle(cards[0].el);
-        wantStack = cards.length > 1 && desk && !reduced && cs0.position === 'sticky';
-        cards.forEach((c) => {
-          const cs = getComputedStyle(c.el);
-          c.T = parseFloat(cs.top) || 0;
-          c.mb = parseFloat(cs.marginBottom) || 0;
-        });
-        // временно static → offsetTop без липкого сдвига (один форс-лейаут, только на resize)
-        cards.forEach((c) => {
-          c.prevPos = c.el.style.position;
-          c.el.style.position = 'static';
-        });
-        const parent = cards[0].el.parentElement;
-        let parentBottom = Infinity;
-        if (parent) {
-          const pcs = getComputedStyle(parent);
-          parentBottom =
-            docTop(parent) + parent.clientTop + parent.clientHeight - (parseFloat(pcs.paddingBottom) || 0);
-        }
-        cards.forEach((c) => {
-          c.nat = docTop(c.el);
-          c.h = c.el.offsetHeight;
-          c.limit = parentBottom - c.h - c.mb;
-        });
-        cards.forEach((c) => {
-          c.el.style.position = c.prevPos || '';
-        });
-      }
-
       chapters.forEach((ch) => {
         ch.top = docTop(ch.el);
-      });
-
-      fills.forEach((f) => {
-        f.on = isRendered(f.el);
-        f.top = docTop(f.el);
-        f.h = f.el.offsetHeight;
       });
 
       const wantParallax = desk && !reduced;
@@ -358,15 +273,6 @@
 
       maxScroll = Math.max(0, root.scrollHeight - vh);
       burgerVisible = !!burger && isRendered(burger);
-
-      // --- ЗАПИСИ (после всех чтений) ---
-      if (stackOn && !wantStack) {
-        cards.forEach((c) => {
-          c.el.style.removeProperty('--s');
-          c.s = -1;
-        });
-      }
-      stackOn = wantStack;
 
       if (parallaxOn && !wantParallax) {
         parallax.forEach((p) => {
@@ -392,7 +298,6 @@
     let navScrolled = null;
     let navHidden = false;
     let activeChapter = -1;
-    let activeCard = -1;
 
     function frame() {
       ticking = false;
@@ -415,7 +320,7 @@
 
       /* --- nav --- */
       if (nav) {
-        const scrolled = y > 40;
+        const scrolled = y > 32;
         if (scrolled !== navScrolled) {
           navScrolled = scrolled;
           nav.classList.toggle('is-scrolled', scrolled);
@@ -425,7 +330,7 @@
             dir = 1;
             anchorY = lastY;
           }
-          if (y > 400 && y - anchorY > 8) navHidden = true;
+          if (y > 360 && y - anchorY > 10) navHidden = true;
         } else if (y < lastY) {
           if (dir !== -1) {
             dir = -1;
@@ -433,14 +338,14 @@
           }
           if (anchorY - y > 4) navHidden = false;
         }
-        if (menuOpen || y <= 400) navHidden = false;
+        if (menuOpen || y <= 360) navHidden = false;
         if (nav.classList.contains('is-hidden') !== navHidden) nav.classList.toggle('is-hidden', navHidden);
       }
       lastY = y;
 
       /* --- chapters --- */
       if (chapters.length) {
-        const line = y + vh * 0.4;
+        const line = y + vh * 0.35;
         let ai = 0;
         for (let i = 0; i < chapters.length; i++) if (chapters[i].top <= line) ai = i;
         if (ai !== activeChapter) {
@@ -467,25 +372,6 @@
         }
       }
 
-      /* --- [data-fill] --- */
-      if (!reduced) {
-        for (let i = 0; i < fills.length; i++) {
-          const f = fills[i];
-          if (!f.on) continue;
-          const top = f.top - y;
-          const fp = clamp((vh * 0.85 - top) / (vh * 0.4 + f.h));
-          const n = f.words.length;
-          const lit = Math.min(n, Math.ceil(fp * n - 1e-6)); // индексы < p·N
-          if (lit !== f.lit) {
-            const a = Math.min(lit, f.lit);
-            const b = Math.max(lit, f.lit);
-            const on = lit > f.lit;
-            for (let k = a; k < b; k++) f.words[k].classList.toggle('is-lit', on);
-            f.lit = lit;
-          }
-        }
-      }
-
       /* --- [data-parallax] --- */
       if (parallaxOn) {
         const mid = y + vh / 2;
@@ -493,48 +379,11 @@
           const px = parallax[i];
           if (!px.on) continue;
           const d = px.c - mid;
-          if (Math.abs(d) > vh * 1.5 && px.v !== null) continue; // далеко за экраном
+          if (Math.abs(d) > vh * 1.5 && px.v !== null) continue;
           const v = Math.round(-d * px.k * 10) / 10;
           if (v !== px.v) {
             px.v = v;
             px.el.style.translate = '0 ' + v + 'px';
-          }
-        }
-      }
-
-      /* --- stack --- */
-      if (cards.length) {
-        const n = cards.length;
-        const cur = new Array(n);
-        for (let i = 0; i < n; i++) {
-          const c = cards[i];
-          const natural = c.nat - y;
-          cur[i] = stackOn ? Math.min(Math.max(natural, c.T), c.limit - y) : natural;
-        }
-        if (stackOn) {
-          for (let i = 0; i < n - 1; i++) {
-            const denom = vh - cur[i];
-            const s = denom > 1 ? clamp(1 - (cur[i + 1] - cur[i]) / denom) : 1;
-            const sr = Math.round(s * 1000) / 1000;
-            if (sr !== cards[i].s) {
-              cards[i].s = sr;
-              cards[i].el.style.setProperty('--s', sr);
-            }
-          }
-        }
-        let ac = 0;
-        for (let i = 0; i < n; i++) if (cur[i] <= vh * 0.5) ac = i;
-        if (ac !== activeCard) {
-          const pd = dotFor[activeCard];
-          if (pd) {
-            pd.classList.remove('is-active');
-            pd.removeAttribute('aria-current');
-          }
-          activeCard = ac;
-          const nd = dotFor[ac];
-          if (nd) {
-            nd.classList.add('is-active');
-            nd.setAttribute('aria-current', 'step');
           }
         }
       }
@@ -560,8 +409,8 @@
       for (let i = 0; i < mags.length; i++) {
         const m = mags[i];
         if (m.x === m.tx && m.y === m.ty) continue;
-        m.x += (m.tx - m.x) * 0.2;
-        m.y += (m.ty - m.y) * 0.2;
+        m.x += (m.tx - m.x) * 0.22;
+        m.y += (m.ty - m.y) * 0.22;
         if (Math.abs(m.tx - m.x) < 0.05 && Math.abs(m.ty - m.y) < 0.05) {
           m.x = m.tx;
           m.y = m.ty;
@@ -573,24 +422,17 @@
     }
 
     /* ============ magnetic ============ */
-    const MAG = 6;
+    const MAG = 5;
     const magOn = () => mqFine.matches && !reduced;
     mags.forEach((m) => {
       const el = m.el;
-      el.addEventListener(
-        'pointerenter',
-        () => {
-          m.stale = true;
-        },
-        { passive: true }
-      );
+      el.addEventListener('pointerenter', () => { m.stale = true; }, { passive: true });
       el.addEventListener(
         'pointermove',
         (e) => {
           if (e.pointerType === 'touch' || !magOn()) return;
           if (m.stale || !m.r) {
             const r = el.getBoundingClientRect();
-            // убираем текущее собственное смещение из кэша
             m.r = { cx: r.left - m.x + r.width / 2, cy: r.top - m.y + r.height / 2, hw: r.width / 2 || 1, hh: r.height / 2 || 1 };
             m.stale = false;
           }
@@ -618,7 +460,7 @@
         m.el.style.translate = '';
       });
 
-    /* ============ меню ============ */
+    /* ============ мобильное меню ============ */
     let menuOpen = false;
 
     function syncMenuInert() {
@@ -649,7 +491,7 @@
       } else if (!open && focusBurger && burger) {
         burger.focus({ preventScroll: true });
       }
-      requestTick(); // снять .is-hidden с шапки
+      requestTick();
     }
 
     if (burger) {
@@ -668,16 +510,14 @@
       if ((e.key === 'Escape' || e.key === 'Esc') && menuOpen) setMenu(false, true);
     });
 
-    /* ============ якоря ============ */
+    /* ============ плавная прокрутка по якорям ============ */
     function scrollTarget(el) {
       if (dirty) {
         dirty = false;
         measure();
       }
-      const card = cards.filter((c) => c.el === el)[0];
-      let top;
-      if (card) top = card.nat - (stackOn ? card.T : navH);
-      else top = docTop(el) - navH;
+      const extraOffset = el.id === 'meeting' ? 20 : 0;
+      const top = docTop(el) - navH - extraOffset;
       return clamp(Math.round(top), 0, Math.max(0, root.scrollHeight - (win.innerHeight || vh)));
     }
 
@@ -688,7 +528,6 @@
       } catch (_) {
         win.scrollTo(0, top);
       }
-      // перенос фокуса для клавиатуры/читалок без повторной прокрутки
       if (!el.hasAttribute('tabindex') && !/^(A|BUTTON|INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) {
         el.setAttribute('tabindex', '-1');
         el.style.outline = 'none';
@@ -713,7 +552,7 @@
       if (!a) return;
       const href = a.getAttribute('href');
       if (href === '#') {
-        e.preventDefault(); // заглушки (контакты) — без прыжка
+        e.preventDefault();
         return;
       }
       if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -729,7 +568,6 @@
       }
     });
 
-    // загрузка с #hash — поправить позицию с учётом шапки
     win.addEventListener(
       'load',
       () => {
@@ -739,12 +577,11 @@
       { once: true }
     );
 
-    /* ============ reduced motion (в т.ч. смена на лету) ============ */
+    /* ============ reduced motion ============ */
     function applyReduced() {
       markLoaded();
       showAll();
       if (revealIO) revealIO.disconnect();
-      lightAllFills();
       finishCounts();
       if (countIO) countIO.disconnect();
       resetMags();
@@ -775,7 +612,6 @@
     });
     if (doc.fonts && doc.fonts.ready) doc.fonts.ready.then(invalidate, () => {});
     if ('ResizeObserver' in win) {
-      // высота контента меняется (картинки, шрифты, раскрытия) → пересчёт кэша
       let lastH = -1;
       new ResizeObserver((entries) => {
         const h = entries[0] && entries[0].contentRect ? entries[0].contentRect.height : -2;
